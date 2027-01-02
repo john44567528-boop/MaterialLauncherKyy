@@ -2,6 +2,9 @@ name: Build APK
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -13,22 +16,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Проект ищется сам: в корне, в подпапке или внутри zip
-      - name: Найти проект
+      # проект лежит в репозитории архивом: распаковываем его в корень
+      - name: Распаковать проект
         run: |
-          SET=$(find . -maxdepth 3 -name settings.gradle.kts -not -path "./_src/*" | head -1)
-          if [ -z "$SET" ]; then
-            ZIP=$(ls -1 *.zip 2>/dev/null | head -1)
-            if [ -n "$ZIP" ]; then
-              mkdir -p _src && unzip -q -o "$ZIP" -d _src
-              SET=$(find _src -name settings.gradle.kts | head -1)
-            fi
+          if [ ! -f settings.gradle.kts ]; then
+            ZIP=MaterialLauncher.zip
+            [ -f "$ZIP" ] || ZIP=$(ls *.zip | head -n 1)
+            unzip -q "$ZIP" -d "$RUNNER_TEMP/src"
+            DIR=$(dirname "$(find "$RUNNER_TEMP/src" -name settings.gradle.kts | head -n 1)")
+            cp -a "$DIR"/. .
           fi
-          if [ -z "$SET" ]; then
-            echo "Не найден settings.gradle.kts: загрузите проект в репозиторий"
-            exit 1
-          fi
-          echo "ROOT=$(dirname "$SET")" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
         with:
@@ -39,7 +36,8 @@ jobs:
         with:
           gradle-version: 8.7
 
-      # Ключ берётся из секретов репозитория; если их нет, подпись отладочным ключом
+      # Ключ подписи берётся из секретов репозитория. В сборках из форков секретов нет,
+      # тогда релиз подписывается отладочным ключом.
       - name: Подготовить ключ подписи
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -51,19 +49,30 @@ jobs:
             echo "Секрет KEYSTORE_BASE64 не задан, подпись отладочным ключом"
           fi
 
-      - name: Собрать release
-        working-directory: ${{ env.ROOT }}
+      - name: Собрать full и light
         env:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleFullRelease assembleLightRelease --no-daemon
 
+      - name: Собрать файлы
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/full/release/*.apk out/MaterialLauncher-full.apk
+          cp app/build/outputs/apk/light/release/*.apk out/MaterialLauncher-light.apk
+
+      - name: Сохранить сборку
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaterialLauncher-apk
+          path: out/*.apk
+
+      # Релиз создаётся только по тегу вида v3.1
       - name: Опубликовать релиз
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p out
-          cp "$ROOT"/app/build/outputs/apk/release/*.apk out/MaterialLauncher-release.apk
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then TAG="$GITHUB_REF_NAME"; else TAG="build-${{ github.run_number }}"; fi
-          gh release create "$TAG" out/MaterialLauncher-release.apk \
-            --title "Material Launcher, сборка $TAG" \
-            --notes "Установите MaterialLauncher-release.apk. Список изменений: CHANGELOG.md"
+          gh release create "$GITHUB_REF_NAME" \
+            out/MaterialLauncher-full.apk out/MaterialLauncher-light.apk \
+            --title "Material Launcher ${GITHUB_REF_NAME#v}" \
+            --notes "full: уведомления, громкость и зарядка поверх приложений (Play Защита может ругаться). light: без этих функций и разрешений. Список изменений: CHANGELOG.md" 
