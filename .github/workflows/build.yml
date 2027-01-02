@@ -66,13 +66,22 @@ jobs:
           name: MaterialLauncher-apk
           path: out/*.apk
 
-      # Релиз создаётся только по тегу вида v3.1
+      # Релиз с обоими APK: по тегу или при каждой сборке ветки main (тег берётся из versionName)
       - name: Опубликовать релиз
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            out/MaterialLauncher-full.apk out/MaterialLauncher-light.apk \
-            --title "Material Launcher ${GITHUB_REF_NAME#v}" \
-            --notes "full: уведомления, громкость и зарядка поверх приложений (Play Защита может ругаться). light: без этих функций и разрешений. Список изменений: CHANGELOG.md" 
+          VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then TAG="$GITHUB_REF_NAME"; else TAG="v$VER"; fi
+          FILES="out/MaterialLauncher-full.apk out/MaterialLauncher-light.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # релиз этой версии уже есть: заменяем файлы и убираем старый одиночный APK
+            gh release upload "$TAG" $FILES --clobber
+            gh release delete-asset "$TAG" MaterialLauncher-release.apk -y || true
+            gh release delete-asset "$TAG" MaterialLauncher-debug.apk -y || true
+          else
+            gh release create "$TAG" $FILES --target "$GITHUB_SHA" --latest \
+              --title "Material Launcher ${TAG#v}" \
+              --notes "full: уведомления, громкость и зарядка поверх приложений. light: без них и без лишних разрешений."
+          fi 
